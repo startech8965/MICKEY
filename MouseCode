@@ -1,0 +1,538 @@
+#define servoRx 4
+#define servoTx 5
+const int sensorPin[4] = { 0, 1, 2, 3 };
+
+#include <SCServo.h>
+#include <HardwareSerial.h>
+
+#include <esp_wifi.h> 
+
+HardwareSerial servoDrive(1);
+HardwareSerial k210(0);
+
+#define BLINKER_BLE
+#define BLINKER_DEVICE_NAME "Mickey"
+#define ledpin 8 
+#include <Blinker.h>
+
+BlinkerButton Button1("btn-abc");
+BlinkerNumber Number1("num-abc");
+BlinkerButton Button2("btn-lsv");
+BlinkerButton Button3("btn-crwldos");
+BlinkerButton Button4("btn-rve");
+BlinkerButton Button5("btn-usb");
+BlinkerSlider Slider1("ran-upp");
+BlinkerSlider Slider2("ran-now");
+BlinkerSlider Slider3("ran-uae");
+BlinkerSlider Slider4("ran-nsc");
+int counter = 0;
+
+String data = " ";
+
+enum RobotMode { MODE_IDLE, MODE_STAND, MODE_LAYDOWN, MODE_CRAWL, MODE_WALK, MODE_TURN, MODE_RIGHT, MODE_LEFT };
+RobotMode currentMode = MODE_IDLE;
+int remainingSteps = 0;
+int turnParameter = 0;
+
+int pos[2][15] = {{545, 491, 610, 530 , 562, 400, 535, 528, 484, 539, 545, 580, 445, 600, 440}, {545, 495, 500, 572, 450, 511, 528, 522, 491, 610, 400, 572, 600, 566, 454}};
+int leg[5][2] = {{ 610, 530 }, { 680, 620 }, { 650, 690 }, { 630, 690 }, { 580, 630 }};
+int rel[5][2] = {{ 0, 0 }, { 70, 90 }, { 40, 160 }, { 20, 160 }, { -30, 100}};
+int wlkbck[5][2] = {{ -90, -61 }, { -50, 89 }, { 30, 169 }, { 30, 109 }, { 0, 0 }};
+int pul[4][3] = {{ 650, 511, 560 }, { 715, 418, 560 }, { 715, 418, 610 }, { 650, 511, 610}};
+int purel[4][3] = {{ 0, 0, 0 }, { 65, -93, 0 }, { 65, -93, 70 }, { 0, 0, 70 }};
+int relb[1] = {100};
+int revpul[4][3] = {{ 0, 0, 70 }, { 65, -93, 70 }, { 65, -93, 0 }, { 0, 0, 0 }};
+int dynamic_servos[8][8] = {{410, 510, 511, 600, 511, 350, 511, 620},{410, 290, 511, 600,511, 350, 800, 620},{490, 290, 511, 600, 511, 350, 800, 530},{490, 511, 511, 600, 511, 350, 511, 530},{410, 510, 511, 600, 511, 350, 511, 620},{410, 510, 770, 600, 290, 350, 511, 620},{410, 510, 770, 545, 290, 440, 511, 620},{410, 510, 590, 545, 520, 440, 511, 620}};
+SCSCL sc;
+
+void button1_callback(const String & state)
+{
+    BLINKER_LOG("Button state: ", state);
+    digitalWrite(ledpin, !digitalRead(ledpin));
+}
+
+void dataRead(const String & data)
+{
+    BLINKER_LOG("Blinker readString: ", data);
+    counter++;
+    Number1.print(counter);
+}
+
+void button2_callback(const String & state) {
+    BLINKER_LOG("Button state: ", state);
+    if (state == "tap"){
+        currentMode = MODE_STAND;
+        remainingSteps = 1;
+    } else if (state == "press"){
+        currentMode = MODE_LAYDOWN;
+        remainingSteps = 1;
+    }
+}
+
+void button3_callback(const String & state) {
+    BLINKER_LOG("Button state: ", state);
+    if(state == "tap"){
+        currentMode = MODE_CRAWL;
+        remainingSteps = 32;
+    } else if(state == "press"){
+        currentMode = MODE_WALK;
+        remainingSteps = 128;
+    }
+}
+
+void button4_callback(const String & state) {
+    BLINKER_LOG("Button state: ", state);
+    if(state == "tap"){
+        currentMode = MODE_TURN;
+        turnParameter = 380;
+        remainingSteps = 16;
+    } else if(state == "pressup" || state == "press"){
+        currentMode = MODE_TURN;
+        turnParameter = 630;
+        remainingSteps = 16;
+    }
+}
+
+void button5_callback(const String & state) {
+    BLINKER_LOG("Button state: ", state);
+    if(state == "tap"){
+        currentMode = MODE_RIGHT;
+        remainingSteps = 64;
+    } else if(state == "pressup" || state == "press"){
+        currentMode = MODE_LEFT;
+        remainingSteps = 64;
+    }
+}
+
+void slider1_callback(int32_t value) {
+  BLINKER_LOG("Slider Value: ", value);
+  head(value, 0);
+}
+
+void slider2_callback(int32_t value) {
+  BLINKER_LOG("Slider Value: ", value);
+  head(0, value);
+}
+
+void slider3_callback(int32_t value) {
+  BLINKER_LOG("Slider Value: ", value);
+  head(-value, 0);
+}
+
+void slider4_callback(int32_t value) {
+  BLINKER_LOG("Slider Value: ", value);
+  head(0, -value);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  uint8_t newMac[] = {0xD8, 0x3B, 0xDA, 0x25, 0x91, 0xCC}; 
+  esp_base_mac_addr_set(newMac); 
+
+  servoDrive.begin(1000000, SERIAL_8N1, servoRx, servoTx);
+  k210.begin(115200, SERIAL_8N1, 6, 7);
+  sc.pSerial = &servoDrive;
+
+  BLINKER_DEBUG.stream(Serial);
+    
+  pinMode(ledpin, OUTPUT);
+  digitalWrite(ledpin, LOW);
+
+  Blinker.begin();
+  Blinker.attachData(dataRead);
+
+  Button1.attach(button1_callback);
+  Button2.attach(button2_callback);
+  Button3.attach(button3_callback);
+  Button4.attach(button4_callback);
+  Button5.attach(button5_callback);
+  Slider1.attach(slider1_callback);
+  Slider2.attach(slider2_callback);
+  Slider3.attach(slider3_callback);
+  Slider4.attach(slider4_callback);
+
+  delay(1000);
+}
+
+void loop() {
+  // 1. Maintain Wi-Fi heartbeat connection to the Blinker app
+  Blinker.run(); 
+
+  // 2. Read incoming target data from the Maix K210 AI Vision Chip
+  if (k210.available()) {
+    String k210Data = k210.readStringUntil('\n');
+    k210Data.trim();
+  }
+
+  // 3. Obstacle avoidance logic evaluation
+  int sensorValue2 = analogRead(sensorPin[1]);
+  int sensorValue3 = analogRead(sensorPin[2]);
+  bool obstacleDetected = (sensorValue2 < 2000 || sensorValue3 < 1100);
+
+  if (obstacleDetected) {
+    // Drop out of moving states if an obstacle pops up
+    currentMode = MODE_IDLE;  
+    remainingSteps = 0;
+  }
+
+  // 4. Execute exactly ONE movement loop iteration per cycle
+  if (remainingSteps > 0 && currentMode != MODE_IDLE) {
+    switch (currentMode) {
+      case MODE_STAND:
+        stand();
+        remainingSteps--;
+        if (remainingSteps == 0) currentMode = MODE_IDLE;
+        break;
+
+      case MODE_LAYDOWN:
+        laydown();
+        remainingSteps--;
+        if (remainingSteps == 0) currentMode = MODE_IDLE;
+        break;
+      
+      case MODE_CRAWL:
+        crawldos(); 
+        remainingSteps--;
+        if (remainingSteps == 0) laydown();
+          break;
+
+      case MODE_WALK:
+        walk(); 
+        remainingSteps--;
+        if (remainingSteps == 0) stand();
+          break;
+
+      case MODE_TURN:
+        turns(turnParameter); 
+          remainingSteps--;
+            if (remainingSteps == 0) stand();
+              break;
+
+      case MODE_RIGHT:
+        walkright(); 
+        remainingSteps--;
+          if (remainingSteps == 0) stand();
+            break;
+
+      case MODE_LEFT:
+        walkleft(); 
+        remainingSteps--;
+        if (remainingSteps == 0) stand();
+          break;
+
+      default:
+        currentMode = MODE_IDLE;
+        remainingSteps = 0;
+        break;
+    }
+  }
+}
+
+void stand() {
+  for (int i = 0; i < 15; i++) {
+    sc.WritePos(i + 1, pos[0][i], 0, 1500);
+  }
+  delay(754);
+}
+
+void laydown() {
+  for (int i = 0; i < 15; i++) {
+    sc.WritePos(i + 1, pos[1][i], 0, 1500);
+  }
+  delay(754);
+}
+
+void head(int vertical, int horizontal) {
+  int newPos14 = constrain(pos[0][13] + horizontal + vertical, 0, 1023);
+  int newPos15 = constrain(pos[0][14] + horizontal - vertical, 0, 1023);
+  sc.WritePos(14, newPos14, 0, 1500);
+  sc.WritePos(15, newPos15, 0, 1500);
+
+  delay(15);
+}
+
+void trial(int SERVO_7) {
+  int SPEED = 500;
+  sc.WritePos(7, SERVO_7, 0, SPEED);
+  for (int i = 0; i < 4; i++) {
+    sc.WritePos(3, pos[0][2] + purel[i][0], 0, SPEED);
+    sc.WritePos(4, pos[0][3] + purel[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - rel[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - rel[i][0], 0, SPEED); 
+    sc.WritePos(1, pos[0][0] + purel[i][2], 0, SPEED);
+    sc.WritePos(9, pos[0][8], 0, SPEED);
+    int k = i + 2;
+    if (k > 4) k = k - 4;
+    sc.WritePos(11, pos[0][10] + rel[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + rel[k][1], 0, SPEED); 
+    sc.WritePos(6, pos[0][5] - purel[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - purel[k][1], 0, SPEED);
+    sc.WritePos(8, pos[0][7], 0, SPEED);
+    sc.WritePos(2, pos[0][1] + purel[k][2], 0, SPEED);
+    delay(100);
+  }
+}
+
+void walkdos() {
+  int SPEED = 800;
+    sc.WritePos(1, pos[0][0], 0, SPEED); 
+    sc.WritePos(2, pos[0][1], 0, SPEED); 
+    sc.WritePos(7, pos[0][6], 0, SPEED); 
+    sc.WritePos(8, pos[0][7], 0, SPEED); 
+    sc.WritePos(9, pos[0][8], 0, SPEED); 
+  for (int i = 0; i < 5; i++) {
+    sc.WritePos(3, leg[i][0], 0, SPEED); 
+    sc.WritePos(4, leg[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - rel[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - rel[i][0], 0, SPEED); 
+  }
+  for (int k = 0; k < 5; k++){
+    sc.WritePos(5, pos[0][4] - rel[k][1], 0, SPEED);
+    sc.WritePos(6, pos[0][5] - rel[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + rel[k][1], 0, SPEED);
+    sc.WritePos(11, pos[0][10] + rel[k][0], 0, SPEED);
+  }
+  delay(450);
+}
+void walk() {
+  int SPEED = 900;
+  for (int i = 0; i < 5; i++) {
+    sc.WritePos(3, leg[i][0], 0, SPEED);
+    sc.WritePos(4, leg[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - rel[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - rel[i][0], 0, SPEED);
+    sc.WritePos(1, pos[0][0], 0, SPEED); 
+    sc.WritePos(2, pos[0][1], 0, SPEED); 
+    sc.WritePos(7, pos[0][6], 0, SPEED); 
+    sc.WritePos(8, pos[0][7], 0, SPEED); 
+    sc.WritePos(9, pos[0][8], 0, SPEED); 
+    int k = i + 3;
+    if (k > 5) k = k - 5;
+    sc.WritePos(11, pos[0][10] + rel[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + rel[k][1], 0, SPEED); 
+    sc.WritePos(6, pos[0][5] - rel[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - rel[k][1], 0, SPEED);
+    delay(100);
+  }
+}
+
+void walkback() {
+  int SPEED = 900;
+  for (int i = 0; i < 5; i++) {
+    sc.WritePos(3, pos[0][2] + wlkbck[i][0], 0, SPEED);
+    sc.WritePos(4, pos[0][3] + wlkbck[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - wlkbck[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - wlkbck[i][0], 0, SPEED);
+    sc.WritePos(1, pos[0][0], 0, SPEED);
+    sc.WritePos(2, pos[0][1], 0, SPEED);
+    sc.WritePos(8, pos[0][7], 0, SPEED);
+    sc.WritePos(9, pos[0][8], 0, SPEED);
+    sc.WritePos(7, pos[0][6], 0, SPEED);
+    int k = i + 2;
+    if (k > 5) k = k - 5;
+    sc.WritePos(11, pos[0][10] + wlkbck[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + wlkbck[k][1], 0, SPEED);
+    sc.WritePos(6, pos[0][5] - wlkbck[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - wlkbck[k][1], 0, SPEED);
+    delay(100);
+  }
+}
+
+void walkleft() {
+  int SPEED = 700;
+  for (int i = 0; i < 4; i++) {
+    sc.WritePos(3, pos[0][2] + purel[i][0], 0, SPEED);
+    sc.WritePos(4, pos[0][3] + purel[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - purel[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - purel[i][0], 0, SPEED);
+    sc.WritePos(1, pos[0][0] + purel[i][2], 0, SPEED);
+    sc.WritePos(9, pos[0][8] - purel[i][2], 0, SPEED);
+    int k = i + 2;
+    if (k > 4) k = k - 4;
+    sc.WritePos(11, pos[0][10] + purel[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + purel[k][1], 0, SPEED);
+    sc.WritePos(6, pos[0][5] - purel[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - purel[k][1], 0, SPEED);
+    sc.WritePos(8, pos[0][7] - purel[k][2], 0, SPEED);
+    sc.WritePos(2, pos[0][1] + purel[k][2], 0, SPEED);
+    delay(100);
+  }
+}
+
+void walkright() {
+  int SPEED = 700;
+  sc.WritePos(7, 528, 0, SPEED);
+  for (int i = 0; i < 4; i++) {
+    sc.WritePos(3, pos[0][2] + revpul[i][0], 0, SPEED);
+    sc.WritePos(4, pos[0][3] + revpul[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - revpul[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - revpul[i][0], 0, SPEED);
+    sc.WritePos(1, pos[0][0] + revpul[i][2], 0, SPEED);
+    sc.WritePos(9, pos[0][8] - revpul[i][2], 0, SPEED);
+    int k = i + 2;
+    if (k > 4) k = k - 4;
+    sc.WritePos(11, pos[0][10] + revpul[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + revpul[k][1], 0, SPEED);
+    sc.WritePos(6, pos[0][5] - revpul[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - revpul[k][1], 0, SPEED);
+    sc.WritePos(8, pos[0][7] - revpul[k][2], 0, SPEED);
+    sc.WritePos(2, pos[0][1] + revpul[k][2], 0, SPEED);
+    delay(100);
+  }
+}
+
+int sensorDetector(int LIMIT) {
+  int temp[4];
+  int obstacle;
+  for (int i = 0; i < 4; i++) {
+    temp[i] = analogRead(sensorPin[i]);
+  }
+  if (temp[1] < LIMIT || temp[2] < LIMIT) {
+    obstacle = 1;
+  } else if (temp[0] < LIMIT) {
+    obstacle = 2;
+  } else if (temp[3] < LIMIT) {
+    obstacle = 3;
+  } else {
+    obstacle = 0;
+  }
+  return obstacle;
+}
+
+void frontrightout() {
+  sc.WritePos(1, pos[0][0] + relb[0], 0, 1000);
+}
+
+void frontleftout() {
+  sc.WritePos(2, pos[0][1] - relb[0], 0, 1000);
+}
+
+void backrightout() {
+  sc.WritePos(9, pos[0][8] - relb[0], 0, 1000);
+}
+
+void backleftout() {
+  sc.WritePos(8, pos[0][7] + relb[0], 0, 1000);
+}
+
+void frontrightin() {
+  sc.WritePos(1, pos[0][0] - relb[0], 0, 1000);
+}
+
+void frontleftin() {
+  sc.WritePos(2, pos[0][1] + relb[0], 0, 1000);
+}
+
+void backrightin() {
+  sc.WritePos(9, pos[0][8] + relb[0], 0, 1000);
+}
+
+void backleftin() {
+  sc.WritePos(8, pos[0][7] - relb[0], 0, 1000);
+}
+
+void crawldos() {
+  int SPEED = 950;
+    sc.WritePos(1, pos[0][0], 0, SPEED); 
+    sc.WritePos(2, pos[0][1], 0, SPEED); 
+    sc.WritePos(7, pos[0][6], 0, SPEED); 
+    sc.WritePos(8, pos[0][7], 0, SPEED); 
+    sc.WritePos(9, pos[0][8], 0, SPEED); 
+  for (int i = 0; i < 8; i++) {
+    sc.WritePos(3, dynamic_servos[i][0], 0, SPEED); 
+    sc.WritePos(4, dynamic_servos[i][1], 0, SPEED); 
+    sc.WritePos(5, dynamic_servos[i][2], 0, SPEED); 
+    sc.WritePos(6, dynamic_servos[i][3], 0, SPEED); 
+    sc.WritePos(10, dynamic_servos[i][4], 0, SPEED); 
+    sc.WritePos(11, dynamic_servos[i][5], 0, SPEED); 
+    sc.WritePos(12, dynamic_servos[i][6], 0, SPEED); 
+    sc.WritePos(13, dynamic_servos[i][7], 0, SPEED); 
+    delay(300);
+  }
+}
+void camera() {
+  data = "";
+  bool flag = false;
+  if (k210.available() > 0) {
+    delay(2);
+    while (k210.available() > 0) {
+      data += char(k210.read());
+      flag = true;
+      delay(2);
+    }
+
+    Serial.println(data);
+  }
+
+  if (flag) {
+    digitalWrite(ledpin, !digitalRead(ledpin));
+  }
+
+  int j = 0;
+  int receive[4] = { 0 };
+  String temp = " ";
+  for (int i = 0; i < data.length(); i++) {
+    if (data[i] == ',') {
+      receive[j] = temp.toInt();
+      temp = "";
+      j++;
+    } else if (data[i] == '/') {
+      receive[j] = temp.toInt();
+      temp = "";
+      j = 0;
+    } else {
+      temp += data[i];
+    }
+  }
+}
+
+void turns(int SERVO_7) {
+  int SPEED = 600;
+  if (SERVO_7 > pos[0][6]){
+    head(-15,0);
+  } else if (SERVO_7 < pos[0][6]){
+    head(15,0);
+  } else {
+    sc.WritePos(14, pos[0][13], 0, SPEED);
+    sc.WritePos(15, pos[0][14], 0, SPEED);
+  }
+  for (int i = 0; i < 5; i++) {
+    sc.WritePos(3, leg[i][0], 0, SPEED);
+    sc.WritePos(4, leg[i][1], 0, SPEED);
+    sc.WritePos(12, pos[0][11] - rel[i][1], 0, SPEED);
+    sc.WritePos(13, pos[0][12] - rel[i][0], 0, SPEED);
+    sc.WritePos(1, pos[0][0], 0, SPEED);
+    sc.WritePos(2, pos[0][1], 0, SPEED);
+    sc.WritePos(8, pos[0][7], 0, SPEED);
+    sc.WritePos(9, pos[0][8], 0, SPEED);
+    sc.WritePos(7, SERVO_7, 0, SPEED);
+    int k = i + 2;
+    if (k > 4) k = k - 5;
+    sc.WritePos(11, pos[0][10] + rel[k][0], 0, SPEED);
+    sc.WritePos(10, pos[0][9] + rel[k][1], 0, SPEED);
+    sc.WritePos(6, pos[0][5] - rel[k][0], 0, SPEED);
+    sc.WritePos(5, pos[0][4] - rel[k][1], 0, SPEED);
+    delay(100);
+  }
+}
+
+void automaticturns(){
+  int sensorValue1 = analogRead(sensorPin[0]);
+  int sensorValue2 = analogRead(sensorPin[1]);
+  int sensorValue3 = analogRead(sensorPin[2]);
+  int sensorValue4 = analogRead(sensorPin[3]);
+
+  bool obstacleDetected = false;
+
+  if (sensorValue1 < 2000 || sensorValue2 < 2000 || sensorValue3 < 1100 || sensorValue4 < 1100) { 
+    obstacleDetected = true;
+  }
+
+  // If an obstacle is detected, stop walking or perform another action
+  if (!obstacleDetected) {
+    walk();  // continue walking if no obstacle
+  } else {
+    trial(400);  
+  }
+} 
